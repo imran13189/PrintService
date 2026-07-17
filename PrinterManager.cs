@@ -54,10 +54,7 @@ namespace POSPrintService
             }
         }
 
-        public string GetDefaultPrinter()
-        {
-            return _config?.DefaultPrinter;
-        }
+        public string GetDefaultPrinter() => _config?.DefaultPrinter;
 
         public List<PrinterInfo> GetPrinters()
         {
@@ -78,10 +75,7 @@ namespace POSPrintService
                             Driver = GetPrinterDriver(printer)
                         });
                     }
-                    catch
-                    {
-                        // Skip problematic printers
-                    }
+                    catch { /* skip problematic printers */ }
                 }
             }
             catch (Exception ex)
@@ -96,41 +90,22 @@ namespace POSPrintService
             try
             {
                 var settings = new PrinterSettings { PrinterName = printerName };
-                if (settings.IsValid)
-                {
-                    // Check if printer is ready
-                    using (var printDoc = new PrintDocument())
-                    {
-                        printDoc.PrinterSettings.PrinterName = printerName;
-                        // Try to get printer status
-                        return "Ready";
-                    }
-                }
+                if (settings.IsValid) return "Ready";
                 return "Unknown";
             }
-            catch
-            {
-                return "Unknown";
-            }
+            catch { return "Unknown"; }
         }
 
         private string GetPrinterPort(string printerName)
         {
             try
             {
-                // Use WMI to get port
                 var searcher = new System.Management.ManagementObjectSearcher(
                     $"SELECT * FROM Win32_Printer WHERE Name = '{printerName.Replace("\\", "\\\\")}'");
-
                 foreach (var printer in searcher.Get())
-                {
                     return printer["PortName"]?.ToString() ?? "Unknown";
-                }
             }
-            catch
-            {
-                // Fallback
-            }
+            catch { }
             return "Unknown";
         }
 
@@ -140,16 +115,10 @@ namespace POSPrintService
             {
                 var searcher = new System.Management.ManagementObjectSearcher(
                     $"SELECT * FROM Win32_Printer WHERE Name = '{printerName.Replace("\\", "\\\\")}'");
-
                 foreach (var printer in searcher.Get())
-                {
                     return printer["DriverName"]?.ToString() ?? "Unknown";
-                }
             }
-            catch
-            {
-                // Fallback
-            }
+            catch { }
             return "Unknown";
         }
 
@@ -157,21 +126,16 @@ namespace POSPrintService
         {
             try
             {
-                // Use provided config or load from file
                 var printConfig = config ?? _config;
                 var targetPrinter = printerName ?? printConfig.DefaultPrinter;
 
                 Console.WriteLine($"🖨️ Printing to: {targetPrinter ?? "default"}");
                 Console.WriteLine($"📝 Text length: {text.Length} characters");
-                Console.WriteLine($"📄 Preview: {text.Substring(0, Math.Min(100, text.Length))}...");
 
-                // Create print document
                 var printDocument = new PrintDocument();
 
                 if (!string.IsNullOrEmpty(targetPrinter))
-                {
                     printDocument.PrinterSettings.PrinterName = targetPrinter;
-                }
 
                 // Validate printer exists
                 if (!string.IsNullOrEmpty(targetPrinter))
@@ -179,62 +143,84 @@ namespace POSPrintService
                     bool found = false;
                     foreach (string printer in PrinterSettings.InstalledPrinters)
                     {
-                        if (printer == targetPrinter)
-                        {
-                            found = true;
-                            break;
-                        }
+                        if (printer == targetPrinter) { found = true; break; }
                     }
                     if (!found)
+                        return new PrintResponse { Success = false, Error = $"Printer '{targetPrinter}' not found" };
+                }
+
+                if (string.IsNullOrEmpty(targetPrinter) && PrinterSettings.InstalledPrinters.Count > 0)
+                    printDocument.PrinterSettings.PrinterName = PrinterSettings.InstalledPrinters[0];
+
+                // --- Setup font with bold support ---
+                var fontStyle = printConfig.Bold ? FontStyle.Bold : FontStyle.Regular;
+                var font = new Font(printConfig.FontFamily, printConfig.FontSize, fontStyle);
+
+                // --- Load logo image from Base64 ---
+                Image logoImage = null;
+                if (!string.IsNullOrEmpty(printConfig.LogoBase64))
+                {
+                    try
                     {
-                        return new PrintResponse
-                        {
-                            Success = false,
-                            Error = $"Printer '{targetPrinter}' not found"
-                        };
+                        byte[] imageBytes = Convert.FromBase64String(printConfig.LogoBase64);
+                        using var ms = new MemoryStream(imageBytes);
+                        logoImage = Image.FromStream(ms);
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"⚠️ Failed to load logo: {ex.Message}");
                     }
                 }
 
-                // If using default printer and no printer set, use first available
-                if (string.IsNullOrEmpty(targetPrinter) && PrinterSettings.InstalledPrinters.Count > 0)
+                // --- Load payment QR image from Base64 ---
+                Image paymentQRImage = null;
+                if (!string.IsNullOrEmpty(printConfig.PaymentQRBase64))
                 {
-                    printDocument.PrinterSettings.PrinterName = PrinterSettings.InstalledPrinters[0];
+                    try
+                    {
+                        byte[] imageBytes = Convert.FromBase64String(printConfig.PaymentQRBase64);
+                        using var ms = new MemoryStream(imageBytes);
+                        paymentQRImage = Image.FromStream(ms);
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"⚠️ Failed to load payment QR: {ex.Message}");
+                    }
                 }
 
-                // Setup print event
-                var font = new Font(printConfig.FontFamily, printConfig.FontSize, FontStyle.Regular);
-                //var font = new Font("Courier New", 8); // was 10
-                var stringFormat = new StringFormat
-                {
-                    Alignment = StringAlignment.Near,
-                    LineAlignment = StringAlignment.Near
-                };
-
+                // --- Page settings ---
                 printDocument.DefaultPageSettings.Margins = new Margins(0, 0, 0, 0);
-                // Handle different page sizes
-                float pageWidth = 60; // Default 80mm
-                if (printConfig.PageSize == "58mm")
-                {
-                    pageWidth = 60;
-                }
-
-                // Convert mm to 1/100 inch
+                float pageWidth = printConfig.PageSize == "58mm" ? 60 : 80;
                 float pageWidthInHundredths = pageWidth * 3.937f;
-
                 printDocument.DefaultPageSettings.PaperSize = new PaperSize("Custom",
-                    (int)pageWidthInHundredths, 1000);
+                    (int)pageWidthInHundredths, 2000);
 
                 bool printComplete = false;
                 Exception printError = null;
+
+                // Check if this is a kitchen order
+                bool isKitchenOrder = text.Contains("KITCHEN ORDER", StringComparison.OrdinalIgnoreCase);
 
                 printDocument.PrintPage += (sender, e) =>
                 {
                     try
                     {
-                        var lines = text.Split(new[] { '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries);
                         float y = 10;
                         float leftMargin = 2;
 
+                        // 1. Draw logo at the top
+                        if (logoImage != null)
+                        {
+                            float maxWidth = 200;
+                            float ratio = Math.Min(maxWidth / logoImage.Width, 1);
+                            int width = (int)(logoImage.Width * ratio);
+                            int height = (int)(logoImage.Height * ratio);
+                            e.Graphics.DrawImage(logoImage, leftMargin, y, width, height);
+                            y += height + 10;
+                        }
+
+                        // 2. Draw the receipt text
+                        var lines = text.Split(new[] { '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries);
                         foreach (var line in lines)
                         {
                             var trimmedLine = line.Trim();
@@ -244,17 +230,53 @@ namespace POSPrintService
                                 continue;
                             }
 
-                            // Draw text
                             e.Graphics.DrawString(trimmedLine, font, Brushes.Black, leftMargin, y);
                             y += font.GetHeight(e.Graphics) + 2;
 
-                            // Check if we need a new page
                             if (y > e.MarginBounds.Bottom - 20)
                             {
                                 e.HasMorePages = true;
                                 return;
                             }
                         }
+
+                        // 3. Draw payment QR image (centered)
+                        if (paymentQRImage != null)
+                        {
+                            y += 10; // spacing before QR
+
+                            // Scale image to fit width (max 250px, but keep within page width)
+                            float maxWidth = Math.Min(250, e.PageBounds.Width - 4);
+                            float ratio = Math.Min(maxWidth / paymentQRImage.Width, 1);
+                            int width = (int)(paymentQRImage.Width * ratio);
+                            int height = (int)(paymentQRImage.Height * ratio);
+
+                            // Center horizontally: left = (pageWidth - imageWidth) / 2
+                            float centerX = (e.PageBounds.Width - width) / 2f;
+                            if (centerX < 0) centerX = 0;
+
+                            e.Graphics.DrawImage(paymentQRImage, centerX, y, width, height);
+                            y += height + 10;
+
+                            // 4. Add "Thank You" text (centered, only for sales)
+                            if (!isKitchenOrder)
+                            {
+                                string thankYouText = "Thank You!";
+                                float textWidth = e.Graphics.MeasureString(thankYouText, font).Width;
+                                float textCenterX = (e.PageBounds.Width - textWidth) / 2f;
+                                if (textCenterX < 0) textCenterX = 0;
+
+                                e.Graphics.DrawString(thankYouText, font, Brushes.Black, textCenterX, y);
+                                y += font.GetHeight(e.Graphics) + 10;
+                            }
+
+                            // Add extra blank lines to push paper before cut (5 lines)
+                            for (int i = 0; i < 5; i++)
+                            {
+                                y += font.GetHeight(e.Graphics) + 2;
+                            }
+                        }
+
                         e.HasMorePages = false;
                     }
                     catch (Exception ex)
@@ -264,19 +286,13 @@ namespace POSPrintService
                     }
                 };
 
-                // Handle print completion
-                printDocument.EndPrint += (sender, e) =>
-                {
-                    printComplete = true;
-                };
+                printDocument.EndPrint += (sender, e) => printComplete = true;
 
-                // Execute print
                 try
                 {
                     printDocument.Print();
 
-                    // Wait for print to complete (with timeout)
-                    int timeout = 30000; // 30 seconds
+                    int timeout = 30000;
                     int elapsed = 0;
                     while (!printComplete && elapsed < timeout)
                     {
@@ -286,22 +302,9 @@ namespace POSPrintService
                     }
 
                     if (printError != null)
-                    {
-                        return new PrintResponse
-                        {
-                            Success = false,
-                            Error = printError.Message
-                        };
-                    }
-
+                        return new PrintResponse { Success = false, Error = printError.Message };
                     if (!printComplete)
-                    {
-                        return new PrintResponse
-                        {
-                            Success = false,
-                            Error = "Print timeout"
-                        };
-                    }
+                        return new PrintResponse { Success = false, Error = "Print timeout" };
 
                     return new PrintResponse
                     {
@@ -312,7 +315,6 @@ namespace POSPrintService
                 }
                 catch (Exception ex)
                 {
-                    // Fallback: Try RAW printing
                     Console.WriteLine($"⚠️ PrintDocument failed, trying RAW: {ex.Message}");
                     return PrintRaw(text, targetPrinter);
                 }
@@ -320,11 +322,7 @@ namespace POSPrintService
             catch (Exception ex)
             {
                 Console.WriteLine($"❌ Print error: {ex.Message}");
-                return new PrintResponse
-                {
-                    Success = false,
-                    Error = ex.Message
-                };
+                return new PrintResponse { Success = false, Error = ex.Message };
             }
         }
 
@@ -332,27 +330,13 @@ namespace POSPrintService
         {
             try
             {
-                // Use Win32 API for RAW printing
                 var printer = printerName ?? GetDefaultPrinter();
                 if (string.IsNullOrEmpty(printer))
-                {
-                    return new PrintResponse
-                    {
-                        Success = false,
-                        Error = "No printer specified"
-                    };
-                }
+                    return new PrintResponse { Success = false, Error = "No printer specified" };
 
-                // Use Windows print spooler API via P/Invoke
                 IntPtr hPrinter;
                 if (!Win32Print.OpenPrinter(printer, out hPrinter, IntPtr.Zero))
-                {
-                    return new PrintResponse
-                    {
-                        Success = false,
-                        Error = $"Failed to open printer: {printer}"
-                    };
-                }
+                    return new PrintResponse { Success = false, Error = $"Failed to open printer: {printer}" };
 
                 try
                 {
@@ -364,39 +348,22 @@ namespace POSPrintService
                     };
 
                     if (!Win32Print.StartDocPrinter(hPrinter, 1, ref docInfo))
-                    {
-                        return new PrintResponse
-                        {
-                            Success = false,
-                            Error = "Failed to start document"
-                        };
-                    }
+                        return new PrintResponse { Success = false, Error = "Failed to start document" };
 
                     if (!Win32Print.StartPagePrinter(hPrinter))
                     {
                         Win32Print.EndDocPrinter(hPrinter);
-                        return new PrintResponse
-                        {
-                            Success = false,
-                            Error = "Failed to start page"
-                        };
+                        return new PrintResponse { Success = false, Error = "Failed to start page" };
                     }
 
-                    // Write the text as bytes
                     byte[] bytes = Encoding.UTF8.GetBytes(text);
                     IntPtr pBytes = Marshal.AllocHGlobal(bytes.Length);
                     try
                     {
                         Marshal.Copy(bytes, 0, pBytes, bytes.Length);
-                        int written = 0;
+                        int written;
                         if (!Win32Print.WritePrinter(hPrinter, pBytes, bytes.Length, out written))
-                        {
-                            return new PrintResponse
-                            {
-                                Success = false,
-                                Error = "Failed to write to printer"
-                            };
-                        }
+                            return new PrintResponse { Success = false, Error = "Failed to write to printer" };
                     }
                     finally
                     {
@@ -405,13 +372,7 @@ namespace POSPrintService
 
                     Win32Print.EndPagePrinter(hPrinter);
                     Win32Print.EndDocPrinter(hPrinter);
-
-                    return new PrintResponse
-                    {
-                        Success = true,
-                        PrinterUsed = printer,
-                        Method = "RAW Print"
-                    };
+                    return new PrintResponse { Success = true, PrinterUsed = printer, Method = "RAW Print" };
                 }
                 finally
                 {
@@ -420,16 +381,12 @@ namespace POSPrintService
             }
             catch (Exception ex)
             {
-                return new PrintResponse
-                {
-                    Success = false,
-                    Error = $"RAW print failed: {ex.Message}"
-                };
+                return new PrintResponse { Success = false, Error = $"RAW print failed: {ex.Message}" };
             }
         }
     }
 
-    // Win32 API P/Invoke
+    // Win32 API P/Invoke (unchanged)
     public static class Win32Print
     {
         [DllImport("winspool.drv", CharSet = CharSet.Auto, SetLastError = true)]

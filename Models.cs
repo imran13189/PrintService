@@ -40,6 +40,16 @@ namespace POSPrintService
 
         [JsonPropertyName("fontFamily")]
         public string FontFamily { get; set; } = "Courier New";
+
+        [JsonPropertyName("bold")]
+        public bool Bold { get; set; } = true;
+
+        [JsonPropertyName("logoBase64")]
+        public string LogoBase64 { get; set; }
+
+        // ----- STATIC PAYMENT QR / IMAGE -----
+        [JsonPropertyName("paymentQRBase64")]
+        public string PaymentQRBase64 { get; set; } // static image for payment QR
     }
 
     public class PrinterInfo
